@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Attendance — 12-hour shift (08:00 - 20:00)</title>
+
+<!-- Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<!-- html2pdf -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.9.3/html2pdf.bundle.min.js"></script>
+
+<style>
+  :root{
+    --bg:#f4fbff; --card:#ffffff; --accent:#0b74de; --muted:#556;
+    --good:#16a34a; --warn:#d97706; --bad:#dc2626;
+    font-family: "Segoe UI", Roboto, Arial, sans-serif;
+  }
+  body{ margin:0; background:linear-gradient(180deg,#eaf6ff,#f4fbff); color:#0b1220; padding:18px;}
+  .wrap{ max-width:1100px; margin:0 auto; }
+  header{ display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:14px; }
+  h1{ color:var(--accent); margin:0; font-size:20px; }
+  .card{ background:var(--card); border-radius:12px; padding:12px; box-shadow:0 6px 18px rgba(11,17,34,0.06); margin-bottom:12px; }
+  .controls{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .btn{ background:var(--accent); color:white; border:none; padding:8px 12px; border-radius:8px; cursor:pointer; font-weight:600; }
+  .btn.ghost{ background:transparent; color:var(--accent); border:1px solid rgba(11,116,222,0.12); }
+  input[type=time], input[type=date], input[type=month] { padding:6px; border-radius:6px; border:1px solid #ddd; }
+  table{ width:100%; border-collapse:collapse; margin-top:8px; }
+  th, td{ padding:8px; text-align:center; border-bottom:1px solid #eee; font-size:13px; }
+  th{ background:linear-gradient(90deg,#f7fbff,#fff); position:sticky; top:0; }
+  .small{ color:var(--muted); font-size:13px; }
+  .issue{ font-size:12px; }
+  @media (max-width:900px){ th,td{ font-size:12px; } input[type=time]{ width:95px; } }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Daily Attendance (08:00 → 20:00)</h1>
+        <div class="small">Entry / Exit times, Present / Absent, Save daily & monthly reports</div>
+      </div>
+      <div class="controls">
+        Date: <input id="attDate" type="date">
+        <button class="btn" id="saveDayBtn">Save Day</button>
+        <button class="btn ghost" id="loadDayBtn">Load Day</button>
+      </div>
+    </header>
+
+    <div class="card" id="sheetArea">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <div><strong>Date:</strong> <span id="showDate" class="small"></span></div>
+        <div class="small">Shift: <strong>08:00</strong> to <strong>20:00</strong> (12 hrs)</div>
+      </div>
+
+      <table id="attTable">
+        <thead>
+          <tr>
+            <th>#</th><th>Name</th><th>Employee ID</th><th>Present</th><th>Absent</th>
+            <th>Entry</th><th>Exit</th><th>Worked</th><th>Issue</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+
+      <div style="margin-top:10px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <button class="btn" id="fillDefaultBtn">Fill Default 08:00/20:00</button>
+        <button class="btn ghost" id="genPdfBtn">Generate PDF (Day)</button>
+        <button class="btn ghost" id="waBtn">Open WhatsApp (Text)</button>
+        <button class="btn" id="csvDayBtn">Download CSV (Day)</button>
+      </div>
+
+      <div style="margin-top:14px">
+        <strong>Daily Summary (Chart)</strong>
+        <div style="margin-top:8px"><canvas id="hoursChart" width="800" height="200" style="background:#fff;padding:8px;border-radius:8px;"></canvas></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        View Monthly Report:
+        <input id="monthPicker" type="month">
+        <button class="btn" id="viewMonthBtn">Show Month</button>
+        <button class="btn ghost" id="exportMonthCsvBtn">Export Month CSV</button>
+        <button class="btn ghost" id="exportMonthPdfBtn">Export Month PDF</button>
+      </div>
+      <div id="monthReportArea" style="margin-top:12px"></div>
+    </div>
+
+    <div class="small">Saved locally in your browser. To send PDF on WhatsApp attach the downloaded PDF to WhatsApp Web. For automated sending (WhatsApp/API & Email) I can build a backend later.</div>
+  </div>
+
+<script>
+/* ---------------- Employee list ---------------- */
+const employees = [
+  {name:"SHANKAR", id:"5136"},
+  {name:"GOPAL DODIYA", id:"5863"},
+  {name:"CHIRAG DODIYA", id:"5657"},
+  {name:"SUJAL PANCHAL", id:"5672"},
+  {name:"KEVAL PATEL", id:"5501"},
+  {name:"PANKAJ THAKOR", id:"6460"},
+  {name:"KISAN PARMAR", id:"5382"},
+  {name:"PANKAJ THAKOR", id:"6749"},
+  {name:"SHAILESH THAKOR", id:"6731"},
+  {name:"ANIL THAKOR", id:"6791"},
+  {name:"ASHOK THAKOR", id:"5655"},
+  {name:"PINTU ZALA", id:"6901"},
+  {name:"PARESH", id:"6792"}
+];
+
+const tbody = document.querySelector("#attTable tbody");
+const attDate = document.getElementById("attDate");
+const showDate = document.getElementById("showDate");
+const monthPicker = document.getElementById("monthPicker");
+const today = new Date().toISOString().slice(0,10);
+attDate.value = today; showDate.textContent = today;
+
+/* time helpers */
+function timeToMinutes(t){ if(!t) return null; const [hh,mm]=t.split(":").map(n=>parseInt(n,10)); return hh*60+mm; }
+function minutesToHours(mins){ if(mins==null) return ""; return (mins/60).toFixed(2)+" hr"; }
+
+/* render rows */
+function renderTable(){
+  tbody.innerHTML = "";
+  employees.forEach((e,idx)=>{
+    const tr=document.createElement("tr");
+    tr.innerHTML = `
+      <td>${idx+1}</td>
+      <td style="text-align:left;padding-left:8px">${e.name}</td>
+      <td>${e.id}</td>
+      <td><input type="radio" name="status${idx}" value="present" checked></td>
+      <td><input type="radio" name="status${idx}" value="absent"></td>
+      <td><input class="entry" type="time" data-idx="${idx}"></td>
+      <td><input class="exit" type="time" data-idx="${idx}"></td>
+      <td class="worked" data-idx="${idx}">-</td>
+      <td class="issue" data-idx="${idx}">-</td>
+    `;
+    tbody.appendChild(tr);
+  });
+  attachListeners();
+}
+
+/* compute per row */
+function computeRowByIdx(i){
+  const entryEl = document.querySelector(`.entry[data-idx="${i}"]`);
+  const exitEl  = document.querySelector(`.exit[data-idx="${i}"]`);
+  const workedEl = document.querySelector(`.worked[data-idx="${i}"]`);
+  const issueEl = document.querySelector(`.issue[data-idx="${i}"]`);
+  const present = document.querySelector(`input[name="status${i}"][value="present"]`).checked;
+  const entry = entryEl.value; const exit = exitEl.value;
+  workedEl.textContent = "-"; issueEl.textContent = "-";
+  if(!present){ issueEl.textContent = "Absent"; return; }
+  if(entry && exit){
+    const me = timeToMinutes(entry), mx = timeToMinutes(exit);
+    let worked = mx - me; if(worked<0) worked=0;
+    workedEl.textContent = minutesToHours(worked);
+    const shiftStart = 8*60, shiftEnd = 20*60;
+    const issues=[];
+    if(me > shiftStart) issues.push(`Late ${me-shiftStart}m`);
+    if(mx < shiftEnd) issues.push(`Left early ${shiftEnd-mx}m`);
+    if(mx > shiftEnd) issues.push(`OT ${mx-shiftEnd}m`);
+    issueEl.textContent = issues.length? issues.join(" / "): "OK";
+  } else {
+    if(entry||exit) issueEl.textContent = "Partial";
+    else issueEl.textContent = "No times";
+  }
+}
+
+/* compute all */
+function computeAll(){
+  employees.forEach((_,i)=> computeRowByIdx(i));
+  updateChart();
+}
+
+/* listeners */
+function attachListeners(){
+  document.querySelectorAll(".entry, .exit").forEach(el=>{
+    el.addEventListener("change", ()=> computeRowByIdx(parseInt(el.dataset.idx)));
+  });
+  // status radios
+  employees.forEach((_,i)=>{
+    document.querySelectorAll(`input[name="status${i}"]`).forEach(r=>{
+      r.addEventListener("change", ()=> computeRowByIdx(i));
+    });
+  });
+}
+
+/* default fill */
+document.getElementById("fillDefaultBtn").addEventListener("click", ()=>{
+  document.querySelectorAll(".entry").forEach(i=> i.value="08:00");
+  document.querySelectorAll(".exit").forEach(i=> i.value="20:00");
+  computeAll();
+});
+
+/* Save day to localStorage */
+document.getElementById("saveDayBtn").addEventListener("click", ()=>{
+  const date = attDate.value || today;
+  const dayData = employees.map((emp,i)=>{
+    return {
+      name: emp.name,
+      id: emp.id,
+      status: document.querySelector(`input[name="status${i}"][value="present"]`).checked ? "Present" : "Absent",
+      entry: document.querySelector(`.entry[data-idx="${i}"]`).value || "",
+      exit: document.querySelector(`.exit[data-idx="${i}"]`).value || "",
+      worked: document.querySelector(`.worked[data-idx="${i}"]`).textContent || "",
+      issue: document.querySelector(`.issue[data-idx="${i}"]`).textContent || ""
+    };
+  });
+  const all = JSON.parse(localStorage.getItem("attendance_all")||"{}");
+  all[date]=dayData;
+  localStorage.setItem("attendance_all", JSON.stringify(all));
+  alert("Saved attendance for "+date);
+});
+
+/* Load day */
+document.getElementById("loadDayBtn").addEventListener("click", ()=>{
+  const date = attDate.value || today;
+  const all = JSON.parse(localStorage.getItem("attendance_all")||"{}");
+  if(!all[date]){ if(!confirm("No saved data for "+date+". Clear inputs?")) return; document.querySelectorAll("input[type=time]").forEach(i=>i.value=""); document.querySelectorAll('input[type=radio]').forEach(r=> { if(r.value==='present') r.checked=true; }); computeAll(); return; }
+  all[date].forEach((row,i)=>{
+    document.querySelector(`input[name="status${i}"][value="${row.status==='Present'?'present':'absent'}"]`).checked = true;
+    document.querySelector(`.entry[data-idx="${i}"]`).value = row.entry || "";
+    document.querySelector(`.exit[data-idx="${i}"]`).value = row.exit || "";
+  });
+  computeAll();
+  alert("Loaded saved data for "+date);
+});
+
+/* CSV day */
+document.getElementById("csvDayBtn").addEventListener("click", ()=>{
+  const date = attDate.value || today;
+  const rows=[["Date","Name","Employee ID","Status","Entry","Exit","Worked","Issue"]];
+  employees.forEach((emp,i)=>{
+    const status = document.querySelector(`input[name="status${i}"][value="present"]`).checked ? "Present" : "Absent";
+    const entry = document.querySelector(`.entry[data-idx="${i}"]`).value||"";
+    const exit = document.querySelector(`.exit[data-idx="${i}"]`).value||"";
+    const worked = document.querySelector(`.worked[data-idx="${i}"]`).textContent||"";
+    const issue = document.querySelector(`.issue[data-idx="${i}"]`).textContent||"";
+    rows.push([date, emp.name, emp.id, status, entry, exit, worked, issue]);
+  });
+  const csv = rows.map(r=> r.map(c=> `"${String(c).replace(/"/g,'""')}"`).join(",")).join("\n");
+  const blob = new Blob([csv],{type:'text/csv'}); const url=URL.createObjectURL(blob);
+  const a=document.createElement("a"); a.href=url; a.download=`attendance_${date}.csv`; a.click(); URL.revokeObjectURL(url);
+});
+
+/* Generate PDF for day */
+document.getElementById("genPdfBtn").addEventListener("click", ()=>{
+  computeAll();
+  const element = document.getElementById("sheetArea");
+  const date = attDate.value||today;
+  const opt = { margin:10, filename:`Attendance_${date}.pdf`, image:{type:'jpeg',quality:0.98}, html2canvas:{scale:2, useCORS:true}, jsPDF:{unit:'mm',format:'a4',orientation:'portrait'} };
+  html2pdf().set(opt).from(element).save();
+});
+
+/* WhatsApp open with text summary */
+document.getElementById("waBtn").addEventListener("click", ()=>{
+  computeAll();
+  const date = attDate.value||today;
+  let text = `Attendance Report - ${date}\n`;
+  employees.forEach((emp,i)=>{
+    const status = document.querySelector(`input[name="status${i}"][value="present"]`).checked ? "P" : "A";
+    const entry = document.querySelector(`.entry[data-idx="${i}"]`).value || "-";
+    const exit = document.querySelector(`.exit[data-idx="${i}"]`).value || "-";
+    const issue = document.querySelector(`.issue[data-idx="${i}"]`).textContent || "";
+    text += `${emp.name} (${emp.id}) - ${status} - In:${entry} Out:${exit} ${issue? '- '+issue : ''}\n`;
+  });
+  // change this number if needed (country code + number, no +)
+  const waNumber = "919313852165";
+  const url = `https://wa.me/${waNumber}?text=${encodeURIComponent(text)}`;
+  window.open(url,"_blank");
+});
+
+/* Monthly report view & export */
+document.getElementById("viewMonthBtn").addEventListener("click", ()=>{
+  const month = monthPicker.value;
+  if(!month){ alert("Select a month"); return; }
+  const all = JSON.parse(localStorage.getItem("attendance_all")||"{}");
+  const rowsByName = {};
+  // init counters
+  employees.forEach(emp=> rowsByName[emp.name] = {present:0, absent:0, lateCount:0, days:0});
+  for(const date in all){
+    if(date.startsWith(month)){
+      all[date].forEach(row=>{
+        if(!rowsByName[row.name]) return;
+        rowsByName[row.name].days++;
+        if(row.status === "Present") rowsByName[row.name].present++;
+        else rowsByName[row.name].absent++;
+        // late detection if issue contains 'Late'
+        if(row.issue && row.issue.includes("Late")) rowsByName[row.name].lateCount++;
+      });
+    }
+  }
+  // render report
+  const area = document.getElementById("monthReportArea");
+  let html = `<table style="width:100%;border-collapse:collapse"><thead><tr style="background:#f4f4f4"><th>Name</th><th>Days Recorded</th><th>Present</th><th>Absent</th><th>Late Count</th></tr></thead><tbody>`;
+  for(const name in rowsByName){
+    const r = rowsByName[name];
+    html += `<tr><td style="text-align:left;padding:6px">${name}</td><td>${r.days}</td><td>${r.present}</td><td>${r.absent}</td><td>${r.lateCount}</td></tr>`;
+  }
+  html += `</tbody></table>`;
+  area.innerHTML = html;
+});
+
+/* export month CSV */
+document.getElementById("exportMonthCsvBtn").addEventListener("click", ()=>{
+  const month = monthPicker.value;
+  if(!month){ alert("Select month"); return; }
+  const all = JSON.parse(localStorage.getItem("attendance_all")||"{}");
+  const rows=[["Date","Name","Employee ID","Status","Entry","Exit","Worked","Issue"]];
+  for(const date in all){
+    if(date.startsWith(month)){
+      all[date].forEach(r=>{
+        rows.push([date, r.name, r.id, r.status, r.entry, r.exit, r.worked, r.issue]);
+      });
+    }
+  }
+  if(rows.length===1){ alert("No data for this month"); return; }
+  const csv = rows.map(r=> r.map(c=> `"${String(c).replace(/"/g,'""')}"`).join(",")).join("\n");
+  const blob = new Blob([csv],{type:'text/csv'}); const url=URL.createObjectURL(blob);
+  const a=document.createElement("a"); a.href=url; a.download = `attendance_${month}.csv`; a.click(); URL.revokeObjectURL(url);
+});
+
+/* export month PDF */
+document.getElementById("exportMonthPdfBtn").addEventListener("click", ()=>{
+  const month = monthPicker.value;
+  if(!month){ alert("Select month"); return; }
+  // generate the report HTML into a temporary div and pdf it
+  document.getElementById("viewMonthBtn").click(); // ensure report area filled
+  const area = document.getElementById("monthReportArea");
+  if(!area.innerHTML){ alert("No report to export"); return; }
+  const opt = { margin:10, filename:`attendance_${month}.pdf`, image:{type:'jpeg',quality:0.98}, html2canvas:{scale:2,useCORS:true}, jsPDF:{unit:'mm',format:'a4',orientation:'portrait'} };
+  html2pdf().set(opt).from(area).save();
+});
+
+/* Chart */
+let chart;
+function updateChart(){
+  const labels = employees.map(e=> e.name.split(" ")[0]);
+  const data = employees.map((_,i)=>{
+    const w = document.querySelector(`.worked[data-idx="${i}"]`).textContent;
+    if(!w || w === "-" || !w.includes("hr")) return 0;
+    return parseFloat(w.split(" ")[0]);
+  });
+  const ctx = document.getElementById("hoursChart").getContext("2d");
+  if(chart) chart.destroy();
+  chart = new Chart(ctx, { type:'bar', data:{ labels, datasets:[{ label:'Hours', data, backgroundColor: data.map(v=> v>=12? 'rgba(22,163,74,0.7)':'rgba(245,158,11,0.8)') }] }, options:{ plugins:{legend:{display:false}}, scales:{y:{beginAtZero:true, suggestedMax:14}} }});
+}
+
+/* initial render */
+renderTable();
+computeAll();
+updateChart();
+
+/* recalc chart after computeAll */
+function computeAll(){ employees.forEach((_,i)=> computeRowByIdx(i)); updateChart(); }
+</script>
+</body>
+</html>
